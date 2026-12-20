@@ -1124,6 +1124,8 @@ impl RiskRegistryContract {
         // Issues #904/#906: protocol pause and reputation gating (primary-scoped).
         Self::require_not_paused(&env)?;
         Self::require_min_reputation(&env, &primary, MIN_REPUTATION_RISK_ACTIONS)?;
+        // Issue #1318: reject scores above the documented maximum (100) so an
+        // out-of-range value is never persisted.
         require_valid_risk_score(new_score)?;
 
         let _guard = ReentrancyGuard::new(&env)?;
@@ -4646,5 +4648,28 @@ mod tests {
             client.get_debtor_score_attestation(&verifier_a, &debtor_hash),
             20u32
         );
+    }
+
+    #[test]
+    fn test_update_sme_score_rejects_score_above_maximum() {
+        // Issue #1318: a score above the documented maximum (100) must be
+        // rejected and never persisted.
+        let (env, admin, _, staking_token, client) = setup();
+        let verifier = Address::generate(&env);
+        let sme = Address::generate(&env);
+        mint_stake(&env, &staking_token, &verifier, 1_000_000i128);
+        soroban_sdk::token::StellarAssetClient::new(&env, &staking_token).mint(&verifier, &1_000_000i128);
+        client.add_verifier(&admin, &verifier, &1_000_000i128);
+        client.register_sme(&verifier, &sme, &35u32, &true);
+
+        let err = client
+            .try_update_sme_score(&verifier, &sme, &101u32)
+            .unwrap_err()
+            .unwrap();
+        assert_eq!(err, RiskRegistryError::InvalidRiskScore);
+
+        let stored = client.get_sme_profile(&sme).unwrap().risk_score;
+        assert!(stored <= 100, "stored score {} exceeds maximum", stored);
+        assert_eq!(stored, 35u32);
     }
 }

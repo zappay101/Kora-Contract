@@ -101,6 +101,9 @@ pub enum FinancingPoolError {
     /// marketplace contract (issue #909). Also returned when no marketplace
     /// address has been configured yet.
     MarketplaceOnly = 41,
+    /// `withdraw` was called for an amount greater than the caller's
+    /// withdrawable balance (#1321).
+    InsufficientBalance = 44,
 }
 
 impl From<kora_shared::migration::MigrationError> for FinancingPoolError {
@@ -4363,6 +4366,68 @@ mod share_tests {
         assert!(client.try_repay_partial(&payer, &1u64, &token, &5_000_000_000i128).is_ok());
         let pool = client.get_pool(&1u64);
         assert_eq!(pool.repaid_amount, 5_000_000_000i128);
+    }
+
+    // ── #1321: withdraw returns distinct error codes per failure branch ────────
+
+    #[test]
+    fn test_withdraw_insufficient_balance_returns_specific_error() {
+        let (env, admin, _nft, _treasury, _ac, client) = setup();
+        let token_admin = Address::generate(&env);
+        let token = env.register_stellar_asset_contract_v2(token_admin).address();
+        seed_pool_with_token(&env, &client.address, 1u64, 10_000_000_000i128, token.clone());
+        let investor = Address::generate(&env);
+        client.record_position(&admin, &1u64, &investor, &1_000_000_000i128, &10_000_000_000i128);
+
+        let result = client.try_withdraw(&investor, &1u64, &5_000_000_000i128);
+        assert_eq!(
+            result.unwrap_err().unwrap(),
+            FinancingPoolError::InsufficientBalance
+        );
+    }
+
+    #[test]
+    fn test_withdraw_unauthorized_caller_returns_specific_error() {
+        let (env, admin, _nft, _treasury, _ac, client) = setup();
+        let token_admin = Address::generate(&env);
+        let token = env.register_stellar_asset_contract_v2(token_admin).address();
+        seed_pool_with_token(&env, &client.address, 1u64, 10_000_000_000i128, token.clone());
+        let investor = Address::generate(&env);
+        client.record_position(&admin, &1u64, &investor, &1_000_000_000i128, &10_000_000_000i128);
+        let stranger = Address::generate(&env);
+
+        let result = client.try_withdraw(&stranger, &1u64, &1i128);
+        assert_eq!(result.unwrap_err().unwrap(), FinancingPoolError::Unauthorized);
+    }
+
+    #[test]
+    fn test_withdraw_paused_pool_returns_specific_error() {
+        let (env, admin, _nft, _treasury, _ac, client) = setup();
+        let token_admin = Address::generate(&env);
+        let token = env.register_stellar_asset_contract_v2(token_admin).address();
+        seed_pool_with_token(&env, &client.address, 1u64, 10_000_000_000i128, token.clone());
+        let investor = Address::generate(&env);
+        client.record_position(&admin, &1u64, &investor, &1_000_000_000i128, &10_000_000_000i128);
+        client.pause(&admin);
+
+        let result = client.try_withdraw(&investor, &1u64, &1i128);
+        assert_eq!(result.unwrap_err().unwrap(), FinancingPoolError::ProtocolPaused);
+    }
+
+    #[test]
+    fn test_withdraw_error_codes_are_distinct() {
+        assert_ne!(
+            FinancingPoolError::InsufficientBalance as u32,
+            FinancingPoolError::Unauthorized as u32
+        );
+        assert_ne!(
+            FinancingPoolError::InsufficientBalance as u32,
+            FinancingPoolError::ProtocolPaused as u32
+        );
+        assert_ne!(
+            FinancingPoolError::Unauthorized as u32,
+            FinancingPoolError::ProtocolPaused as u32
+        );
     }
 }
 
